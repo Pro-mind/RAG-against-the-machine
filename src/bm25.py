@@ -16,7 +16,7 @@ class BM25Index:
     """Okapi BM25 over pre-tokenized documents."""
 
     def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
-        """Store the BM25 hyper-parameters."""
+        """Initialize the BM25 index."""
         self.k1 = k1
         self.b = b
         self.postings: Dict[str, Posting] = {}

@@ -8,15 +8,11 @@ STOPWORDS = frozenset({
 })
 
 
-def _is_word_char(c: str) -> bool:
-    return c.isascii() and (c.isalnum() or c == "_")
-
-
 def _split_words(text: str) -> List[str]:
     """Split text into runs of letters/digits/underscore."""
     words, current = [], []
     for c in text:
-        if _is_word_char(c):
+        if c.isascii() and (c.isalnum() or c == "_"):
             current.append(c)
         elif current:
             words.append("".join(current))
@@ -66,10 +62,10 @@ def tokenize(text: str) -> List[str]:
     """Lowercase tokens; identifiers are kept whole AND split in parts."""
     tokens: List[str] = []
     for word in _split_words(text):
-        whole = word.strip("_").lower()
-        if not whole:
+        word_clean = word.strip("_").lower()
+        if not word_clean:
             continue
-        tokens.append(whole)
+        tokens.append(word_clean)
         parts = _split_parts(word)
         if len(parts) > 1:
             tokens.extend(p.lower() for p in parts)
