@@ -1,0 +1,28 @@
+[project]
+name = "rag-against-the-machine"
+version = "0.1.0"
+description = "Retrieval-Augmented Generation over the vLLM codebase"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.5",
+    "fire>=0.6",
+    "tqdm>=4.66",
+    "numpy>=1.26",
+    "transformers>=4.51",
+    "torch>=2.2",
+    "sentence-transformers>=3.0",
+]
+
+[dependency-groups]
+dev = ["flake8", "mypy", "pytest"]
+
+[tool.mypy]
+exclude = ["^data/", "^\\.venv/"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
