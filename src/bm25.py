@@ -51,7 +51,7 @@ class BM25Index:
         self, query_tokens: Sequence[str], k: int
     ) -> List[Tuple[int, float]]:
         """Return the top-k ``(doc_id, score)`` pairs, best first."""
-        n = int(self.doc_len.size)
+        n = len(self.doc_len)
         if k <= 0 or n == 0:
             return []
         scores = np.zeros(n, dtype=np.float32)
@@ -66,9 +66,7 @@ class BM25Index:
             scores[doc_ids] += self.idf[term] * tf * (self.k1 + 1.0) / (
                 tf + norm
             )
-        k = min(k, n)
-        top = np.argpartition(-scores, k - 1)[:k]
-        top = top[np.argsort(-scores[top])]
+        top = np.argsort(-scores)[:k]
         return [(int(i), float(scores[i])) for i in top if scores[i] > 0]
 
     def update_bm25_search_index(
@@ -88,13 +86,12 @@ class BM25Index:
             removed: ids (in the current numbering) of documents to drop.
             new_docs: tokenized documents to append.
         """
-        n_old = int(self.doc_len.size)
+        n_old = len(self.doc_len)
         keep = np.ones(n_old, dtype=bool)
-        valid = [d for d in set(removed) if 0 <= d < n_old]
-        if valid:
-            keep[np.array(valid, dtype=np.int64)] = False
-        remap = (np.cumsum(keep, dtype=np.int64) - 1).astype(np.int32)
-        n_kept = int(keep.sum())
+        valid = [d for d in removed if 0 <= d < n_old]
+        keep[valid] = False
+        remap = np.cumsum(keep, dtype=np.int32) - 1
+        n_kept = keep.sum()
 
         add_ids: Dict[str, List[int]] = defaultdict(list)
         add_tfs: Dict[str, List[int]] = defaultdict(list)
