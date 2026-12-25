@@ -69,67 +69,80 @@ class BM25Index:
         top = np.argsort(-scores)[:k]
         return [(int(i), float(scores[i])) for i in top if scores[i] > 0]
 
+
     def update_bm25_search_index(
         self,
         removed: Sequence[int],
         new_docs: Sequence[Sequence[str]],
     ) -> None:
-        """Remove documents and append new ones without a full rebuild.
-
-        Surviving documents are renumbered contiguously (as if the
-        removed ones never existed) and ``new_docs`` take the last ids,
-        so the result is equivalent to a fresh :meth:`build` over
-        ``[kept docs] + new_docs``. Only the postings are touched: no
-        document is re-tokenized.
-
-        Args:
-            removed: ids (in the current numbering) of documents to drop.
-            new_docs: tokenized documents to append.
-        """
+        """Remove deleted documents and index new documents."""
         n_old = len(self.doc_len)
+
         keep = np.ones(n_old, dtype=bool)
         valid = [d for d in removed if 0 <= d < n_old]
         keep[valid] = False
+
         remap = np.cumsum(keep, dtype=np.int32) - 1
-        n_kept = keep.sum()
+        n_kept = int(keep.sum())
 
-        add_ids: Dict[str, List[int]] = defaultdict(list)
-        add_tfs: Dict[str, List[int]] = defaultdict(list)
-        new_len = np.zeros(len(new_docs), dtype=np.float32)
-        for j, tokens in enumerate(new_docs):
-            new_len[j] = len(tokens)
+        additions: dict[str, tuple[list[int], list[int]]] = {}
+
+        new_len = np.array(
+            [len(tokens) for tokens in new_docs],
+            dtype=np.float32
+        )
+
+        for doc_id, tokens in enumerate(new_docs, start=n_kept):
             for term, count in Counter(tokens).items():
-                add_ids[term].append(n_kept + j)
-                add_tfs[term].append(count)
+                ids, tfs = additions.setdefault(term, ([], []))
+                ids.append(doc_id)
+                tfs.append(count)
 
-        postings: Dict[str, Posting] = {}
-        for term, (old_ids, old_tf) in self.postings.items():
-            if valid:
-                mask = keep[old_ids]
-                old_ids, old_tf = remap[old_ids[mask]], old_tf[mask]
-            if term in add_ids:
-                old_ids = np.concatenate(
-                    [old_ids, np.array(add_ids[term], dtype=np.int32)])
-                old_tf = np.concatenate(
-                    [old_tf, np.array(add_tfs[term], dtype=np.float32)])
-            if old_ids.size:
-                postings[term] = (old_ids, old_tf)
-        for term in add_ids:
-            if term not in self.postings:
-                postings[term] = (
-                    np.array(add_ids[term], dtype=np.int32),
-                    np.array(add_tfs[term], dtype=np.float32),
-                )
+        postings: dict[str, Posting] = {}
 
-        self.doc_len = np.concatenate([self.doc_len[keep], new_len])
-        n = int(self.doc_len.size)
-        self.avg_len = (float(self.doc_len.mean())
-                        if n and self.doc_len.any() else 1.0)
+        for term in self.postings.keys() | additions.keys():
+            if term in self.postings:
+                ids, tfs = self.postings[term]
+
+                mask = keep[ids]
+                ids = remap[ids[mask]]
+                tfs = tfs[mask]
+            else:
+                ids = np.array([], dtype=np.int32)
+                tfs = np.array([], dtype=np.float32)
+
+            if term in additions:
+                new_ids, new_tfs = additions[term]
+
+                ids = np.concatenate([
+                    ids, np.array(new_ids, dtype=np.int32)
+                ])
+                tfs = np.concatenate([
+                    tfs, np.array(new_tfs, dtype=np.float32)
+                ])
+
+            if len(ids) > 0:
+                postings[term] = (ids, tfs)
+
+        self.doc_len = np.concatenate([
+            self.doc_len[keep], new_len
+        ])
+
+        n = len(self.doc_len)
+
+        self.avg_len = (
+            float(self.doc_len.mean())
+            if n and self.doc_len.any()
+            else 1.0
+        )
+
         self.postings = postings
-        self.idf = {
-            t: math.log(1.0 + (n - len(p[0]) + 0.5) / (len(p[0]) + 0.5))
-            for t, p in postings.items()
-        }
+        self.idf = {}
+
+        for term, (ids, _) in postings.items():
+            df = len(ids)
+            self.idf[term] = math.log(1 + (n - df + 0.5) / (df + 0.5))
+
 
     def index_to_arrays(self) -> Dict[str, Any]:
         """Flatten the postings into a few big arrays (fast to reload).
@@ -138,10 +151,8 @@ class BM25Index:
         CSR-like layout) plus the scalar statistics.
         """
         terms = list(self.postings)
-        sizes = np.array([self.postings[t][0].size for t in terms],
-                         dtype=np.int64)
-        offsets = np.zeros(len(terms) + 1, dtype=np.int64)
-        np.cumsum(sizes, out=offsets[1:])
+        sizes = [len(self.postings[t][0]) for t in terms]
+        offsets = np.cumsum([0] + sizes, dtype=np.int64)
         ids = (np.concatenate([self.postings[t][0] for t in terms])
                if terms else np.zeros(0, dtype=np.int32))
         tfs = (np.concatenate([self.postings[t][1] for t in terms])
