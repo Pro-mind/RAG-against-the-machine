@@ -293,7 +293,7 @@ class Indexer:
                                 time.perf_counter() - start)
 
         old_files: Dict[str, Dict[str, Any]] = manifest["files"]
-        current = {self.display_path(p): p for p in self.collect_files()}
+        current = {p.as_posix(): p for p in self.collect_files()}
         new_files: Dict[str, Dict[str, Any]] = {}
         new_chunks: List[Chunk] = []
         added: List[str] = []
