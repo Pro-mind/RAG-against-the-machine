@@ -144,41 +144,6 @@ class BM25Index:
             self.idf[term] = math.log(1 + (n - df + 0.5) / (df + 0.5))
 
 
-    def index_to_arrays(self) -> Dict[str, Any]:
-        """Flatten the postings into a few big arrays (fast to reload).
-
-        Returns a dict with ``terms``, ``offsets``, ``ids``, ``tfs`` (a
-        CSR-like layout) plus the scalar statistics.
-        """
-        terms = list(self.postings)
-        sizes = [len(self.postings[t][0]) for t in terms]
-        offsets = np.cumsum([0] + sizes, dtype=np.int64)
-        ids = (np.concatenate([self.postings[t][0] for t in terms])
-               if terms else np.zeros(0, dtype=np.int32))
-        tfs = (np.concatenate([self.postings[t][1] for t in terms])
-               if terms else np.zeros(0, dtype=np.float32))
-        return {
-            "k1": self.k1, "b": self.b, "terms": terms,
-            "offsets": offsets, "ids": ids, "tfs": tfs,
-            "idf": np.array([self.idf[t] for t in terms], dtype=np.float64),
-            "doc_len": self.doc_len, "avg_len": self.avg_len,
-        }
-
-    @classmethod
-    def index_from_arrays(cls, state: Dict[str, Any]) -> "BM25Index":
-        """Rebuild an index from :meth:`to_arrays` output."""
-        index = cls(state["k1"], state["b"])
-        offsets = state["offsets"]
-        ids, tfs = state["ids"], state["tfs"]
-        idf = state["idf"]
-        for i, term in enumerate(state["terms"]):
-            lo, hi = int(offsets[i]), int(offsets[i + 1])
-            index.postings[term] = (ids[lo:hi], tfs[lo:hi])
-            index.idf[term] = float(idf[i])
-        index.doc_len = state["doc_len"]
-        index.avg_len = float(state["avg_len"])
-        return index
-
     def save_bm25_index(self, path: Path) -> None:
         """Persist the index with pickle."""
         state: Dict[str, Any] = {
