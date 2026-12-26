@@ -145,16 +145,15 @@ class QueryCache:
             if not self._dirty:
                 return
 
-            try:
-                payload = json.dumps({
-                    "fingerprint": self.fingerprint,
-                    "entries": self._entries,
-                }).encode("utf-8")
+            payload = json.dumps({
+                "fingerprint": self.fingerprint,
+                "entries": self._entries,
+            }).encode("utf-8")
 
+            try:
                 _safe_write(self.path, payload)
                 self._dirty = False
-
-            except (OSError, TypeError, ValueError):
+            except OSError:
                 pass
 
 
