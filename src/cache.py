@@ -74,14 +74,11 @@ class QueryCache:
     cache can never raise: a corrupted file just means an empty cache.
     """
 
-    def __init__(
-        self, path: Path, fingerprint: str,
-        max_entries: int = QUERY_CACHE_MAX_ENTRIES,
-    ) -> None:
+    def __init__(self, path: Path, fingerprint: str,) -> None:
         """Load ``path`` if it matches ``fingerprint``."""
         self.path = path
         self.fingerprint = fingerprint
-        self.max_entries = max_entries
+        self.max_entries = int(QUERY_CACHE_MAX_ENTRIES) if 0 < QUERY_CACHE_MAX_ENTRIES else 1
         self.hits = 0
         self.misses = 0
         self._lock = threading.Lock()
@@ -97,9 +94,8 @@ class QueryCache:
 
     @staticmethod
     def create_cache_key(mode: str, k: int, query: str) -> str:
-        """Stable key; whitespace differences do not matter."""
-        norm = " ".join(query.split())
-        return hashlib.sha1(f"{mode}\0{k}\0{norm}".encode()).hexdigest()
+        """Create a key for a search request."""
+        return f"{mode}:{k}:{' '.join(query.split())}"
 
     def _load_cache(self) -> None:
         """Read the cache file, ignoring anything invalid."""
@@ -144,28 +140,22 @@ class QueryCache:
             self._dirty = True
 
     def save_cache(self) -> None:
-        """Persist new entries (best effort: errors are swallowed)."""
+        """Save cached query results to disk."""
         with self._lock:
             if not self._dirty:
                 return
-            payload = json.dumps({
-                "fingerprint": self.fingerprint,
-                "entries": self._entries,
-            }).encode("utf-8")
+
             try:
+                payload = json.dumps({
+                    "fingerprint": self.fingerprint,
+                    "entries": self._entries,
+                }).encode("utf-8")
+
                 _safe_write(self.path, payload)
                 self._dirty = False
-            except OSError:
+
+            except (OSError, TypeError, ValueError):
                 pass
-
-
-def _snapshot_stamp(processed_dir: Path) -> str:
-    """Stamp that must match for a snapshot to be reusable."""
-    return hashlib.sha1("|".join([
-        code_fingerprint(),
-        _stat_stamp(processed_dir / CHUNKS_FILE),
-        _stat_stamp(processed_dir / BM25_FILE),
-    ]).encode()).hexdigest()
 
 
 def save_snapshot(
@@ -179,9 +169,9 @@ def save_snapshot(
     of ~100k small numpy arrays.
     """
     state = {
-        "stamp": _snapshot_stamp(processed_dir),
+        "stamp": index_fingerprint(processed_dir),
         "chunks": list(chunks),
-        "bm25": bm25.index_to_arrays(),
+        "bm25": bm25,
     }
     try:
         _safe_write(
@@ -195,16 +185,27 @@ def save_snapshot(
 def load_snapshot(
     processed_dir: Path,
 ) -> Optional[Tuple[List[ChunkMeta], BM25Index]]:
-    """Load the snapshot if it exists and still matches the index."""
+    """Load the snapshot if it still matches the index."""
     path = cache_dir(processed_dir) / SNAPSHOT_FILE
+
     try:
         with open(path, "rb") as fh:
             state: Dict[str, Any] = pickle.load(fh)
-        if state.get("stamp") != _snapshot_stamp(processed_dir):
+
+        if state.get("stamp") != index_fingerprint(processed_dir):
             return None
-        chunks: List[ChunkMeta] = [
-            (str(p), int(a), int(b)) for p, a, b in state["chunks"]]
-        return chunks, BM25Index.index_from_arrays(state["bm25"])
+
+        chunks: List[ChunkMeta] = state["chunks"]
+        bm25: BM25Index = state["bm25"]
+
+        if not isinstance(chunks, list):
+            return None
+
+        if not isinstance(bm25, BM25Index):
+            return None
+
+        return chunks, bm25
+
     except (OSError, pickle.UnpicklingError, EOFError, KeyError,
             ValueError, TypeError, AttributeError):
         return None
