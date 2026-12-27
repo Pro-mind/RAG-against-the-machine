@@ -34,7 +34,7 @@ def code_fingerprint() -> str:
     return digest.hexdigest()
 
 
-def _stat_stamp(path: Path) -> str:
+def _get_file_signature(path: Path) -> str:
     """``size:mtime_ns`` of a file, or ``missing``."""
     try:
         st = path.stat()
@@ -46,7 +46,7 @@ def _stat_stamp(path: Path) -> str:
 def index_fingerprint(processed_dir: Path) -> str:
     """Identify the exact index + ranking code a cached value belongs to."""
     parts = [code_fingerprint()] + [
-        _stat_stamp(processed_dir / name)
+        _get_file_signature(processed_dir / name)
         for name in (CHUNKS_FILE, BM25_FILE, EMBEDDINGS_FILE)
     ]
     return hashlib.sha1("|".join(parts).encode()).hexdigest()
@@ -57,7 +57,7 @@ def cache_dir(processed_dir: Path) -> Path:
     return processed_dir / CACHE_DIRNAME
 
 
-def _safe_write(path: Path, data: bytes) -> None:
+def _write_file_safely(path: Path, data: bytes) -> None:
     """Write ``data`` to ``path`` without ever leaving a partial file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -78,13 +78,11 @@ class QueryCache:
         """Load ``path`` if it matches ``fingerprint``."""
         self.path = path
         self.fingerprint = fingerprint
-        self.max_entries = int(QUERY_CACHE_MAX_ENTRIES) if 0 < QUERY_CACHE_MAX_ENTRIES else 1
-        self.hits = 0
-        self.misses = 0
+        self.max_entries = QUERY_CACHE_MAX_ENTRIES
         self._lock = threading.Lock()
         self._dirty = False
         self._entries: "OrderedDict[str, List[List[Any]]]" = OrderedDict()
-        self._load_cache()
+        self._load_query_cache()
 
     @classmethod
     def for_index(cls, processed_dir: Path) -> "QueryCache":
@@ -97,7 +95,7 @@ class QueryCache:
         """Create a key for a search request."""
         return f"{mode}:{k}:{' '.join(query.split())}"
 
-    def _load_cache(self) -> None:
+    def _load_query_cache(self) -> None:
         """Read the cache file, ignoring anything invalid."""
         try:
             with open(self.path, encoding="utf-8") as fh:
@@ -114,7 +112,6 @@ class QueryCache:
         with self._lock:
             rows = self._entries.get(key)
             if rows is None:
-                self.misses += 1
                 return None
             try:
                 sources = [MinimalSource(
@@ -122,10 +119,8 @@ class QueryCache:
                     last_character_index=r[2]) for r in rows]
             except (ValueError, IndexError, TypeError):
                 del self._entries[key]
-                self.misses += 1
                 return None
             self._entries.move_to_end(key)
-            self.hits += 1
             return sources
 
     def put(self, key: str, sources: Sequence[MinimalSource]) -> None:
@@ -135,6 +130,8 @@ class QueryCache:
                 [s.file_path, s.first_character_index,
                  s.last_character_index] for s in sources]
             self._entries.move_to_end(key)
+            if type(self.max_entries) is not int or self.max_entries <= 0:
+                self.max_entries = 1
             while len(self._entries) > self.max_entries:
                 self._entries.popitem(last=False)
             self._dirty = True
@@ -151,13 +148,13 @@ class QueryCache:
             }).encode("utf-8")
 
             try:
-                _safe_write(self.path, payload)
+                _write_file_safely(self.path, payload)
                 self._dirty = False
             except OSError:
                 pass
 
 
-def save_snapshot(
+def save_index_cache(
     processed_dir: Path, chunks: Sequence[ChunkMeta], bm25: BM25Index,
 ) -> None:
     """Write a compact, fast-to-load copy of the index (best effort).
@@ -173,7 +170,7 @@ def save_snapshot(
         "bm25": bm25,
     }
     try:
-        _safe_write(
+        _write_file_safely(
             cache_dir(processed_dir) / SNAPSHOT_FILE,
             pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL),
         )
@@ -181,7 +178,7 @@ def save_snapshot(
         pass
 
 
-def load_snapshot(
+def load_index_cache(
     processed_dir: Path,
 ) -> Optional[Tuple[List[ChunkMeta], BM25Index]]:
     """Load the snapshot if it still matches the index."""
@@ -194,8 +191,8 @@ def load_snapshot(
         if state.get("stamp") != index_fingerprint(processed_dir):
             return None
 
-        chunks: List[ChunkMeta] = state["chunks"]
-        bm25: BM25Index = state["bm25"]
+        chunks: List[ChunkMeta] = state.get("chunks")
+        bm25: BM25Index = state.get("bm25")
 
         if not isinstance(chunks, list):
             return None
@@ -205,6 +202,6 @@ def load_snapshot(
 
         return chunks, bm25
 
-    except (OSError, pickle.UnpicklingError, EOFError, KeyError,
+    except (OSError, pickle.UnpicklingError, EOFError,
             ValueError, TypeError, AttributeError):
         return None
