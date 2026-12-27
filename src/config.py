@@ -36,7 +36,7 @@ MANIFEST_FILE = "manifest.json"
 
 CACHE_DIRNAME = "cache"
 QUERY_CACHE_FILE = "query_cache.json"
-SNAPSHOT_FILE = "index_snapshot.pkl"
+INDEX_CACHE_FILE = "index_cache.pkl"
 QUERY_CACHE_MAX_ENTRIES = 5000
 
 DEFAULT_HOST = "127.0.0.1"
