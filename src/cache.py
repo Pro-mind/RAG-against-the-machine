@@ -13,7 +13,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 from .bm25 import BM25Index
 from .config import (
     BM25_FILE, CACHE_DIRNAME, CHUNKS_FILE, EMBEDDINGS_FILE,
-    QUERY_CACHE_FILE, QUERY_CACHE_MAX_ENTRIES, SNAPSHOT_FILE,
+    QUERY_CACHE_FILE, QUERY_CACHE_MAX_ENTRIES, INDEX_CACHE_FILE,
 )
 from .models import MinimalSource
 
@@ -235,7 +235,7 @@ def save_index_cache(
 
     try:
         _write_file_safely(
-            cache_dir(processed_dir) / SNAPSHOT_FILE,
+            cache_dir(processed_dir) / INDEX_CACHE_FILE,
             state,
         )
     except OSError:
@@ -246,7 +246,7 @@ def load_index_cache(
     processed_dir: Path,
 ) -> Optional[Tuple[List[ChunkMeta], BM25Index]]:
     """Load the cached index if it is still valid."""
-    path = cache_dir(processed_dir) / SNAPSHOT_FILE
+    path = cache_dir(processed_dir) / INDEX_CACHE_FILE
 
     try:
         with open(path, "rb") as fh:
