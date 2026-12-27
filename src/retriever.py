@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .bm25 import BM25Index
-from .cache import QueryCache, load_snapshot, save_snapshot
+from .cache import QueryCache, load_index_cache, save_index_cache
 from .config import (
     BM25_FILE, CHUNKS_FILE, DEFAULT_MODE, DEFAULT_PROCESSED_DIR,
     HYBRID_POOL, HYBRID_SEMANTIC_WEIGHT, RETRIEVAL_MODES, RRF_K,
@@ -100,7 +100,7 @@ class Retriever:
     def _load_bm25_index(self) -> None:
         """Load chunk locations and the BM25 index (snapshot if cached)."""
         if self.use_cache:
-            snap = load_snapshot(self.processed_dir)
+            snap = load_index_cache(self.processed_dir)
             if snap is not None:
                 self._meta, self._bm25 = snap
                 return
@@ -121,13 +121,13 @@ class Retriever:
             raise ValueError(
                 f"Corrupted index in {self.processed_dir}: "
                 f"re-run `index`.") from exc
-        if int(bm25.doc_len.size) != len(meta):
+        if len(bm25.doc_len) != len(meta):
             raise ValueError(
                 f"Inconsistent index in {self.processed_dir}: "
                 f"re-run `index`.")
         self._meta, self._bm25 = meta, bm25
         if self.use_cache:
-            save_snapshot(self.processed_dir, meta, bm25)
+            save_index_cache(self.processed_dir, meta, bm25)
 
     @property
     def num_chunks(self) -> int:
