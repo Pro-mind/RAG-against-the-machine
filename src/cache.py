@@ -77,17 +77,17 @@ def _write_file_safely(path: Path, data: Any) -> None:
 
     with tempfile.NamedTemporaryFile(
         dir=path.parent, delete=False
-    ) as fh:
-        tmp = Path(fh.name)
+    ) as f:
+        tmp = Path(f.name)
 
     try:
         if path.suffix == ".json":
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=4)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4)
         else:
-            with open(tmp, "wb") as fh:
+            with open(tmp, "wb") as f:
                 pickle.dump(
-                    data, fh, protocol=pickle.HIGHEST_PROTOCOL
+                    data, f, protocol=pickle.HIGHEST_PROTOCOL
                 )
 
         tmp.replace(path)
@@ -130,8 +130,8 @@ class QueryCache:
     def _load_query_cache(self) -> None:
         """Load cached query results from disk."""
         try:
-            with open(self.path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
 
             if not isinstance(data, dict):
                 return
@@ -249,8 +249,8 @@ def load_index_cache(
     path = cache_dir(processed_dir) / INDEX_CACHE_FILE
 
     try:
-        with open(path, "rb") as fh:
-            state = pickle.load(fh)
+        with open(path, "rb") as f:
+            state = pickle.load(f)
 
         if not isinstance(state, dict):
             return None
