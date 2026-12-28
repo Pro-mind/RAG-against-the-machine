@@ -270,5 +270,5 @@ def load_index_cache(
         return chunks, bm25
 
     except (OSError, pickle.UnpicklingError, EOFError,
-            ValueError, TypeError, AttributeError, ImportError):
+            ValueError, TypeError, AttributeError):
         return None
