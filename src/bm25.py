@@ -145,28 +145,24 @@ class BM25Index:
 
 
     def save_bm25_index(self, path: Path) -> None:
-        """Persist the index with pickle."""
-        state: Dict[str, Any] = {
-            "k1": self.k1, "b": self.b, "postings": self.postings,
-            "idf": self.idf, "doc_len": self.doc_len,
-            "avg_len": self.avg_len,
-        }
-        with open(path, "wb") as fh:
-            pickle.dump(state, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        """Save the BM25 index to disk."""
+        with open(path, "wb") as f:
+            pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     @classmethod
     def load_bm25_index(cls, path: Path) -> "BM25Index":
-        """Load an index saved with :meth:`save_bm25_index`."""
+        """Load the BM25 index from disk."""
         try:
-            with open(path, "rb") as fh:
-                state: Dict[str, Any] = pickle.load(fh)
-            index = cls(state["k1"], state["b"])
-            index.postings = state["postings"]
-            index.idf = state["idf"]
-            index.doc_len = state["doc_len"]
-            index.avg_len = state["avg_len"]
-        except (pickle.UnpicklingError, EOFError, KeyError, TypeError,
-                AttributeError, IndexError, ImportError) as exc:
+            with open(path, "rb") as f:
+                index = pickle.load(f)
+
+            if not isinstance(index, cls):
+                raise ValueError("Invalid BM25 index")
+
+        except (pickle.UnpicklingError, EOFError, ValueError,
+                TypeError, AttributeError) as exc:
             raise ValueError(
-                f"Corrupted BM25 index {path}: re-run `index`.") from exc
+                f"Corrupted BM25 index {path}: re-run `index`."
+            ) from exc
+
         return index
