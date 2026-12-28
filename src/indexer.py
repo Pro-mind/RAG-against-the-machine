@@ -43,9 +43,9 @@ class UpdateReport(NamedTuple):
     seconds: float
 
 
-def _sha1(text: str) -> str:
-    """Content fingerprint of a decoded file."""
-    return hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()
+def _content_hash(text: str) -> str:
+    """Generate a fingerprint of file content."""
+    return hashlib.sha1(text.encode()).hexdigest()
 
 
 def _write_text_safely(path: Path, text: str) -> None:
@@ -205,7 +205,7 @@ class Indexer:
                 entry = {
                     "size": st.st_size,
                     "mtime_ns": st.st_mtime_ns,
-                    "sha1": _sha1(text),
+                    "sha1": _content_hash(text),
                     "chunks": len(new_chunks)
                 }
             except OSError:
@@ -312,7 +312,7 @@ class Indexer:
                 text = read_text(path)
             except OSError:
                 continue
-            sha = _sha1(text)
+            sha = _content_hash(text)
             if entry is not None and entry["sha1"] == sha:
                 new_files[rel] = dict(entry, size=st.st_size,
                                       mtime_ns=st.st_mtime_ns)
