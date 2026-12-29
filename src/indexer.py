@@ -93,7 +93,7 @@ class Indexer:
         return files
 
     def _split_file_into_chunks(self, path: Path, text: str) -> List[Chunk]:
-        """Cut already-read ``text`` with the right strategy."""
+        """Split a file into chunks using its file type."""
         if path.suffix in PYTHON_SUFFIXES:
             spans = chunk_python(text, self.max_chunk_size)
         else:
@@ -101,30 +101,29 @@ class Indexer:
         file_path = path.as_posix()
         return [
             Chunk(chunk_id=-1, file_path=file_path,
-                  first_character_index=s, last_character_index=e,
-                  text=text[s:e])
-            for s, e in spans
+                  first_character_index=start, last_character_index=end,
+                  text=text[start:end])
+            for start, end in spans
         ]
 
-    def build_search_tokens(self, chunk: Chunk) -> List[str]:
-        """Searchable tokens: path tokens (boosted) + content tokens.
+    def build_search_tokens(self, chunk: Chunk) -> list[str]:
+        """Tokenize the chunk content and boost its file path."""
+        path = Path(chunk.file_path)
 
-        The path (below ``raw/``) is repeated ``PATH_WEIGHT`` times so a
-        question naming a module or class matches its files.
-        """
-        try:
-            rel = Path(chunk.file_path).relative_to(self.raw_dir).as_posix()
-        except ValueError:
-            rel = chunk.file_path
-        return tokenize(rel) * PATH_WEIGHT + tokenize(chunk.text)
+        if path.is_relative_to(self.raw_dir):
+            path = path.relative_to(self.raw_dir)
+
+        return tokenize(path.as_posix()) * PATH_WEIGHT + tokenize(chunk.text)
+
 
     def embedding_text(self, chunk: Chunk) -> str:
-        """Text embedded for the semantic index (path + content)."""
-        try:
-            rel = Path(chunk.file_path).relative_to(self.raw_dir).as_posix()
-        except ValueError:
-            rel = chunk.file_path
-        return f"{rel}\n{chunk.text}"
+        """Prepare text for semantic embeddings."""
+        path = Path(chunk.file_path)
+
+        if path.is_relative_to(self.raw_dir):
+            path = path.relative_to(self.raw_dir)
+
+        return f"{path.as_posix()}\n{chunk.text}"
 
     def _get_embedder(self) -> Embedder:
         """The configured embedder (MiniLM on CPU by default)."""
@@ -134,26 +133,33 @@ class Indexer:
 
     def _save_search_index(
         self,
-        chunks: List[Chunk],
+        chunks: list[Chunk],
         index: BM25Index,
-        manifest_files: Dict[str, Dict[str, Any]],
+        manifest_files: dict[str, dict[str, Any]],
         num_files: int,
         started: float,
         embeddings: Optional[EmbeddingIndex] = None,
     ) -> None:
-        """Write chunks, BM25, optional dense index, meta and manifest."""
-
+        """Save the lexical and semantic indexes and their metadata."""
         self.processed_dir.mkdir(parents=True, exist_ok=True)
 
-        path = self.processed_dir / CHUNKS_FILE
+        chunks_text = "".join(
+            chunk.model_dump_json() + "\n"
+            for chunk in chunks
+        )
         _write_text_safely(
-            path,
-            "".join(c.model_dump_json() + "\n" for c in chunks)
+            self.processed_dir / CHUNKS_FILE,
+            chunks_text
         )
 
         path = self.processed_dir / BM25_FILE
-        index.save_bm25_index(path.with_name(path.name + ".tmp"))
-        os.replace(path.with_name(path.name + ".tmp"), path)
+        tmp = path.with_name(path.name + ".tmp")
+
+        try:
+            index.save_bm25_index(tmp)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
         if embeddings is not None:
             embeddings.save_embedding_index(self.processed_dir)
@@ -166,15 +172,15 @@ class Indexer:
             "semantic": EmbeddingIndex.exists(self.processed_dir),
         }
 
-        _write_text_safely(
-            self.processed_dir / META_FILE,
-            json.dumps(meta, indent=2)
-        )
-
         manifest = {
             "max_chunk_size": self.max_chunk_size,
             "files": manifest_files,
         }
+
+        _write_text_safely(
+            self.processed_dir / META_FILE,
+            json.dumps(meta, indent=4)
+        )
 
         _write_text_safely(
             self.processed_dir / MANIFEST_FILE,
