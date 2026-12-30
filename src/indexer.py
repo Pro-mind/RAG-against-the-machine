@@ -188,60 +188,66 @@ class Indexer:
         )
 
     def build_search_index(self, semantic: bool = False) -> int:
-        """Run the full ingestion and return the number of chunks.
-
-        Args:
-            semantic: also build the dense (embedding) index (bonus).
-
-        Raises:
-            FileNotFoundError: if the corpus directory is missing.
-            ValueError: if nothing indexable was found.
-            EmbeddingError: if ``semantic`` and the model cannot load.
-        """
+        """Build and save the complete search index."""
         start = time.perf_counter()
         files = self.collect_files()
-        chunks: List[Chunk] = []
-        manifest_files: Dict[str, Dict[str, Any]] = {}
+        chunks: list[Chunk] = []
+        manifest_files: dict[str, dict[str, Any]] = {}
+
         for path in tqdm(files, desc="Chunking", unit="file"):
             try:
                 text = read_text(path)
                 new_chunks = self._split_file_into_chunks(path, text)
-
                 st = path.stat()
-                entry = {
-                    "size": st.st_size,
-                    "mtime_ns": st.st_mtime_ns,
-                    "sha1": _content_hash(text),
-                    "chunks": len(new_chunks)
-                }
-            except OSError:
-                raise OSError(f"can't read this file : {path}")
+            except OSError as exc:
+                raise OSError(f"Cannot read file: {path}") from exc
 
-            manifest_files[path.as_posix()] = entry
+            manifest_files[path.as_posix()] = {
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "sha1": _content_hash(text),
+                "chunks": len(new_chunks)
+            }
+
             for chunk in new_chunks:
                 chunk.chunk_id = len(chunks)
                 chunks.append(chunk)
+
         if not chunks:
-            raise ValueError(f"No indexable files found in {self.raw_dir}")
+            raise ValueError(
+                f"No indexable files found in {self.raw_dir}"
+            )
 
         tokenized = [
-            self.build_search_tokens(c)
-            for c in tqdm(chunks, desc="Tokenizing", unit="chunk")
+            self.build_search_tokens(chunk)
+            for chunk in tqdm(chunks, desc="Tokenizing", unit="chunk")
         ]
+
         index = BM25Index()
         index.build(tokenized)
 
         semantic_index: Optional[EmbeddingIndex] = None
+
         if semantic:
             embedder = self._get_embedder()
             matrix = encode_batches(
-                embedder, [self.embedding_text(c) for c in chunks])
+                embedder,
+                [self.embedding_text(chunk) for chunk in chunks]
+            )
             semantic_index = EmbeddingIndex(matrix, embedder.name)
-        elif EmbeddingIndex.exists(self.processed_dir):
+        else:
             for file_name in (EMBEDDINGS_FILE, EMBEDDINGS_META_FILE):
                 (self.processed_dir / file_name).unlink(missing_ok=True)
-        self._save_search_index(chunks, index, manifest_files,
-                                len(files), start, semantic_index)
+
+        self._save_search_index(
+            chunks,
+            index,
+            manifest_files,
+            len(files),
+            start,
+            semantic_index
+        )
+
         return len(chunks)
 
     def _load_manifest(self) -> Optional[Manifest]:
