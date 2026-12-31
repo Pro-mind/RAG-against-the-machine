@@ -251,18 +251,24 @@ class Indexer:
         return len(chunks)
 
     def _load_manifest(self) -> Optional[Manifest]:
-        """Read the manifest written by the last build/update."""
+        """Load and validate the previous index manifest."""
         try:
-            with open(self.processed_dir / MANIFEST_FILE,
-                      encoding="utf-8") as fh:
-                data: Manifest = json.load(fh)
-            if (isinstance(data, dict)
-                    and isinstance(data.get("files"), dict)
-                    and isinstance(data.get("max_chunk_size"), int)):
-                return data
+            path = self.processed_dir / MANIFEST_FILE
+            data = json.loads(path.read_text(encoding="utf-8"))
+
+            if not isinstance(data, dict):
+                return None
+
+            if not isinstance(data.get("files"), dict):
+                return None
+
+            if type(data.get("max_chunk_size")) is not int:
+                return None
+
+            return data
+
         except (OSError, ValueError):
-            pass
-        return None
+            return None
 
     def _load_indexed_chunks(self) -> List[Chunk]:
         """Load the chunks of the current index."""
@@ -271,70 +277,82 @@ class Indexer:
             return [Chunk.model_validate_json(line)
                     for line in fh if line.strip()]
 
-    def update_search_index(
-        self, semantic: Optional[bool] = None
-    ) -> UpdateReport:
-        """Bring the index up to date, re-indexing only changed files.
-
-        Files are compared with the manifest (size + mtime first, then a
-        content hash). Only added/modified files are re-read, re-chunked,
-        re-tokenized (and re-embedded); deleted and modified files are
-        removed from the BM25 postings and the embedding matrix in
-        place. A full rebuild happens only when there is no usable
-        index yet or ``max_chunk_size`` changed.
-
-        Args:
-            semantic: ``None`` keeps the dense index in sync only if one
-                exists; ``True`` also creates it when missing.
-
-        Raises:
-            FileNotFoundError: if the corpus directory is missing.
-            ValueError: if nothing indexable was found.
-        """
+    def update_search_index(self, semantic: bool | None = None) -> UpdateReport:
+        """Update the index by re-indexing changed files."""
         start = time.perf_counter()
-        manifest = self._load_manifest()
-        usable = (
-            manifest is not None
-            and manifest["max_chunk_size"] == self.max_chunk_size
-            and (self.processed_dir / CHUNKS_FILE).is_file()
-            and (self.processed_dir / BM25_FILE).is_file()
-        )
-        if not usable or manifest is None:
-            total = self.build_search_index(semantic=bool(semantic))
-            return UpdateReport(total, 0, 0, 0, total, True,
-                                time.perf_counter() - start)
+        if semantic is None:
+            semantic = EmbeddingIndex.exists(self.processed_dir)
 
-        old_files: Dict[str, Dict[str, Any]] = manifest["files"]
-        current = {p.as_posix(): p for p in self.collect_files()}
-        new_files: Dict[str, Dict[str, Any]] = {}
-        new_chunks: List[Chunk] = []
-        added: List[str] = []
-        modified: List[str] = []
+        manifest = self._load_manifest()
+
+        if (
+            manifest is None
+            or manifest["max_chunk_size"] != self.max_chunk_size
+            or not (self.processed_dir / CHUNKS_FILE).is_file()
+            or not (self.processed_dir / BM25_FILE).is_file()):
+
+            total = self.build_search_index(semantic=semantic)
+            end = time.perf_counter()
+            return UpdateReport(0, 0, 0, 0, total, True, end - start)
+
+        old_files = manifest["files"]
+
+        new_files: dict[str, dict[str, Any]] = {}
+        new_chunks: list[Chunk] = []
+
+        added: list[str] = []
+        modified: list[str] = []
         unchanged = 0
-        for rel, path in tqdm(current.items(), desc="Scanning",
-                              unit="file"):
-            entry = old_files.get(rel)
+        files = self.collect_files()
+        for path in tqdm(files,desc="Scanning",unit="file"):
+            file_path = path.as_posix()
+            entry = old_files.get(file_path)
+
             try:
                 st = path.stat()
-                if (entry is not None and entry["size"] == st.st_size
-                        and entry["mtime_ns"] == st.st_mtime_ns):
-                    new_files[rel] = entry
+
+                if (
+                    entry is not None
+                    and entry["size"] == st.st_size
+                    and entry["mtime_ns"] == st.st_mtime_ns
+                ):
+                    new_files[file_path] = entry
                     unchanged += 1
                     continue
+
                 text = read_text(path)
-            except OSError:
-                continue
-            sha = _content_hash(text)
-            if entry is not None and entry["sha1"] == sha:
-                new_files[rel] = dict(entry, size=st.st_size,
-                                      mtime_ns=st.st_mtime_ns)
+
+            except OSError as exc:
+                raise OSError(f"Cannot read file: {path}") from exc
+
+            content_hash = _content_hash(text)
+
+            if entry is not None and entry["sha1"] == content_hash:
+                new_files[file_path] = {
+                    **entry,
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns
+                }
+
                 unchanged += 1
                 continue
+
             chunks = self._split_file_into_chunks(path, text)
-            new_files[rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
-                              "sha1": sha, "chunks": len(chunks)}
-            (modified if entry is not None else added).append(rel)
+
+            new_files[file_path] = {
+                "size": st.st_size,
+                "mtime_ns": st.st_mtime_ns,
+                "sha1": content_hash,
+                "chunks": len(chunks)
+            }
+
+            if entry is None:
+                added.append(file_path)
+            else:
+                modified.append(file_path)
+
             new_chunks.extend(chunks)
+
         deleted = sorted(set(old_files) - set(new_files))
 
         if not (added or modified or deleted):
@@ -346,18 +364,26 @@ class Indexer:
 
             if semantic and not EmbeddingIndex.exists(self.processed_dir):
                 old_chunks = self._load_indexed_chunks()
+
                 dense = self._update_dense(
-                    semantic, old_chunks, [], [], old_chunks)
+                    semantic, old_chunks, [], [], old_chunks
+                )
+
                 if dense is not None:
                     dense.save_embedding_index(self.processed_dir)
+
                     meta_path = self.processed_dir / META_FILE
                     meta = json.loads(
-                        meta_path.read_text(encoding="utf-8"))
-                    meta["semantic"] = True
-                    _write_text_safely(
-                        meta_path, json.dumps(meta, indent=2))
+                        meta_path.read_text(encoding="utf-8")
+                    )
 
-            total = sum(int(e["chunks"]) for e in new_files.values())
+                    meta["semantic"] = True
+
+                    _write_text_safely(
+                        meta_path, json.dumps(meta, indent=4)
+                    )
+
+            total = sum(entry["chunks"] for entry in new_files.values())
             return UpdateReport(0, 0, 0, unchanged, total, False,
                                 time.perf_counter() - start)
 
