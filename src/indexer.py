@@ -273,9 +273,9 @@ class Indexer:
     def _load_indexed_chunks(self) -> List[Chunk]:
         """Load the chunks of the current index."""
         with open(self.processed_dir / CHUNKS_FILE,
-                  encoding="utf-8") as fh:
+                  encoding="utf-8") as f:
             return [Chunk.model_validate_json(line)
-                    for line in fh if line.strip()]
+                    for line in f if line.strip()]
 
     def update_search_index(self, semantic: bool | None = None) -> UpdateReport:
         """Update the index by re-indexing changed files."""
@@ -291,7 +291,7 @@ class Indexer:
             or not (self.processed_dir / CHUNKS_FILE).is_file()
             or not (self.processed_dir / BM25_FILE).is_file()):
 
-            total = self.build_search_index(semantic=semantic)
+            total = self.build_search_index(semantic)
             end = time.perf_counter()
             return UpdateReport(0, 0, 0, 0, total, True, end - start)
 
@@ -365,7 +365,7 @@ class Indexer:
             if semantic and not EmbeddingIndex.exists(self.processed_dir):
                 old_chunks = self._load_indexed_chunks()
 
-                dense = self._update_dense(
+                dense = self._update_embedding_index(
                     semantic, old_chunks, [], [], old_chunks
                 )
 
@@ -387,82 +387,114 @@ class Indexer:
             return UpdateReport(0, 0, 0, unchanged, total, False,
                                 time.perf_counter() - start)
 
-        stale: Set[str] = set(deleted) | set(modified)
+        outdated_files = set(deleted) | set(modified)
+
         try:
             old_chunks = self._load_indexed_chunks()
-            index = BM25Index.load_bm25_index(
-                self.processed_dir / BM25_FILE)
-            in_sync = int(index.doc_len.size) == len(old_chunks)
-        except (ValueError, OSError):
-            in_sync = False
-        if not in_sync:
-            total = self.build_search_index(semantic=bool(semantic))
-            return UpdateReport(total, 0, 0, 0, total, True,
-                                time.perf_counter() - start)
 
-        removed_ids = [i for i, c in enumerate(old_chunks)
-                       if c.file_path in stale]
-        kept = [c for c in old_chunks if c.file_path not in stale]
-        tokenized = [self.build_search_tokens(c) for c in tqdm(
-            new_chunks, desc="Tokenizing", unit="chunk")]
+            index = BM25Index.load_bm25_index(
+                self.processed_dir / BM25_FILE
+            )
+
+            if len(index.doc_len) != len(old_chunks):
+                raise ValueError
+
+        except (ValueError, OSError):
+            total = self.build_search_index(semantic)
+
+            return UpdateReport(
+                len(added), len(modified), len(deleted),
+                unchanged, total, True,
+                time.perf_counter() - start
+            )
+
+        removed_ids: list[int] = []
+        kept_chunks: list[Chunk] = []
+
+        for i, chunk in enumerate(old_chunks):
+
+            if chunk.file_path in outdated_files:
+                removed_ids.append(i)
+            else:
+                kept_chunks.append(chunk)
+
+        tokenized = [
+            self.build_search_tokens(chunk)
+            for chunk in tqdm(
+                new_chunks, desc="Tokenizing", unit="chunk"
+            )
+        ]
+
         index.update_bm25_search_index(removed_ids, tokenized)
-        all_chunks = kept + new_chunks
+
+        all_chunks = kept_chunks + new_chunks
+
         for i, chunk in enumerate(all_chunks):
             chunk.chunk_id = i
 
-        if not all_chunks:
+        dense: EmbeddingIndex | None = None
+
+        if not all_chunks or not semantic:
             for name in (EMBEDDINGS_FILE, EMBEDDINGS_META_FILE):
                 (self.processed_dir / name).unlink(missing_ok=True)
-            self._save_search_index(
-                [], index, new_files, len(new_files), start)
-            return UpdateReport(len(added), len(modified), len(deleted),
-                                unchanged, 0, False,
-                                time.perf_counter() - start)
+        else:
+            dense = self._update_embedding_index(
+                semantic, old_chunks, removed_ids,
+                new_chunks, all_chunks
+            )
 
-        dense = self._update_dense(
-            semantic, old_chunks, removed_ids, new_chunks, all_chunks)
-        self._save_search_index(all_chunks, index, new_files,
-                                len(new_files), start, dense)
-        return UpdateReport(len(added), len(modified), len(deleted),
-                            unchanged, len(all_chunks), False,
-                            time.perf_counter() - start)
+        self._save_search_index(
+            all_chunks, index, new_files,
+            len(new_files), start, dense
+        )
 
-    def _update_dense(
+        return UpdateReport(
+            len(added), len(modified), len(deleted),
+            unchanged, len(all_chunks), False,
+            time.perf_counter() - start
+        )
+
+    def _update_embedding_index(
         self,
-        semantic: Optional[bool],
-        old_chunks: List[Chunk],
-        removed_ids: List[int],
-        new_chunks: List[Chunk],
-        all_chunks: List[Chunk],
-    ) -> Optional[EmbeddingIndex]:
-        """Keep the embedding matrix aligned with the updated chunks.
-
-        Only the new chunks are embedded; rows of removed chunks are
-        dropped. Returns ``None`` when there is no dense index to keep.
-        """
-        exists = EmbeddingIndex.exists(self.processed_dir)
-        if not exists and not semantic:
-            return None
+        old_chunk_count: int,
+        removed_ids: list[int],
+        new_chunks: list[Chunk],
+        all_chunks: list[Chunk],
+    ) -> EmbeddingIndex:
+        """Update embeddings while preserving unchanged vectors."""
         embedder = self._get_embedder()
-        old: Optional[EmbeddingIndex] = None
-        if exists:
-            try:
-                old = EmbeddingIndex.load_embedding_index(
-                    self.processed_dir, expected_rows=len(old_chunks))
-            except ValueError:
-                old = None
-        if old is not None and old.model_name != embedder.name:
-            old = None
+        old_index: EmbeddingIndex | None = None
 
-        if old is None:
+        if EmbeddingIndex.exists(self.processed_dir):
+            try:
+                old_index = EmbeddingIndex.load_embedding_index(
+                    self.processed_dir, old_chunk_count
+                )
+            except ValueError:
+                old_index = None
+
+        if old_index is not None and old_index.model_name != embedder.name:
+            old_index = None
+
+        if old_index is None:
             matrix = encode_batches(
-                embedder, [self.embedding_text(c) for c in all_chunks])
+                embedder,
+                [self.embedding_text(chunk) for chunk in all_chunks]
+            )
             return EmbeddingIndex(matrix, embedder.name)
-        keep = np.ones(len(old_chunks), dtype=bool)
-        keep[np.array(removed_ids, dtype=np.int64)] = False
-        matrix = old.matrix[keep]
+
+        keep = np.ones(old_chunk_count, dtype=bool)
+        keep[removed_ids] = False
+        matrix = old_index.matrix[keep]
+
         if new_chunks:
-            fresh = encode_batches(
-                embedder, [self.embedding_text(c) for c in new_chunks])
-            matrix = np.vstack([matrix, fresh]).astype(np.float32)
-        return EmbeddingIndex(matrix, old.model_name)
+            new_embeddings = encode_batches(
+                embedder,
+                [self.embedding_text(chunk) for chunk in new_chunks]
+            )
+
+            matrix = np.vstack([matrix, new_embeddings]).astype(
+                np.float32, copy=False
+            )
+
+        return EmbeddingIndex(matrix, embedder.name)
