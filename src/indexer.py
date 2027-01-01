@@ -493,8 +493,6 @@ class Indexer:
                 [self.embedding_text(chunk) for chunk in new_chunks]
             )
 
-            matrix = np.vstack([matrix, new_embeddings]).astype(
-                np.float32, copy=False
-            )
+            matrix = np.vstack([matrix, new_embeddings])
 
         return EmbeddingIndex(matrix, embedder.name)
