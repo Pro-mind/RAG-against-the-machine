@@ -4,7 +4,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import numpy as np
 from tqdm import tqdm
@@ -359,33 +359,44 @@ class Indexer:
             if new_files != old_files:
                 _write_text_safely(
                     self.processed_dir / MANIFEST_FILE,
-                    json.dumps({"max_chunk_size": self.max_chunk_size,
-                                "files": new_files}))
+                    json.dumps({
+                        "max_chunk_size": self.max_chunk_size,
+                        "files": new_files
+                    })
+                )
 
-            if semantic and not EmbeddingIndex.exists(self.processed_dir):
+            total = sum(entry["chunks"] for entry in new_files.values())
+
+            if semantic and total and not EmbeddingIndex.exists(
+                self.processed_dir
+            ):
                 old_chunks = self._load_indexed_chunks()
 
                 dense = self._update_embedding_index(
-                    semantic, old_chunks, [], [], old_chunks
+                    len(old_chunks), [], [], old_chunks
                 )
 
-                if dense is not None:
-                    dense.save_embedding_index(self.processed_dir)
+                dense.save_embedding_index(self.processed_dir)
 
-                    meta_path = self.processed_dir / META_FILE
-                    meta = json.loads(
-                        meta_path.read_text(encoding="utf-8")
-                    )
+            elif not semantic:
+                for name in (EMBEDDINGS_FILE, EMBEDDINGS_META_FILE):
+                    (self.processed_dir / name).unlink(missing_ok=True)
 
-                    meta["semantic"] = True
+            meta_path = self.processed_dir / META_FILE
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
 
-                    _write_text_safely(
-                        meta_path, json.dumps(meta, indent=4)
-                    )
+            semantic_exists = EmbeddingIndex.exists(self.processed_dir)
 
-            total = sum(entry["chunks"] for entry in new_files.values())
-            return UpdateReport(0, 0, 0, unchanged, total, False,
-                                time.perf_counter() - start)
+            if meta["semantic"] != semantic_exists:
+                meta["semantic"] = semantic_exists
+                _write_text_safely(
+                    meta_path, json.dumps(meta, indent=4)
+                )
+
+            return UpdateReport(
+                0, 0, 0, unchanged, total, False,
+                time.perf_counter() - start
+            )
 
         outdated_files = set(deleted) | set(modified)
 
@@ -439,8 +450,7 @@ class Indexer:
                 (self.processed_dir / name).unlink(missing_ok=True)
         else:
             dense = self._update_embedding_index(
-                semantic, old_chunks, removed_ids,
-                new_chunks, all_chunks
+                len(old_chunks), removed_ids, new_chunks, all_chunks
             )
 
         self._save_search_index(
