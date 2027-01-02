@@ -17,9 +17,7 @@ from .config import (
     BM25_FILE, CHUNKS_FILE, DEFAULT_MODE, DEFAULT_PROCESSED_DIR,
     HYBRID_POOL, HYBRID_SEMANTIC_WEIGHT, RETRIEVAL_MODES, RRF_K,
 )
-from .embeddings import (
-    Embedder, EmbeddingIndex, SentenceEmbedder,
-)
+from .embeddings import EmbeddingIndex, SentenceEmbedder
 from .models import MinimalSource
 from .tokenizer import tokenize
 
@@ -34,7 +32,7 @@ class Retriever:
         processed_dir: Path = DEFAULT_PROCESSED_DIR,
         mode: str = DEFAULT_MODE,
         use_cache: bool = False,
-        embedder: Optional[Embedder] = None,
+        embedder: Optional[SentenceEmbedder] = None,
         semantic_weight: float = HYBRID_SEMANTIC_WEIGHT,
     ) -> None:
         """Check that the index exists; the heavy loading is lazy.
