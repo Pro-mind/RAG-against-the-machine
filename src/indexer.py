@@ -19,7 +19,7 @@ from .config import (
 )
 from .corpus import read_text
 from .embeddings import (
-    Embedder, EmbeddingIndex, SentenceEmbedder,
+    EmbeddingIndex, SentenceEmbedder,
     encode_batches,
 )
 from .models import Chunk
@@ -64,7 +64,7 @@ class Indexer:
         raw_dir: Path = DEFAULT_RAW_DIR,
         processed_dir: Path = DEFAULT_PROCESSED_DIR,
         max_chunk_size: int = DEFAULT_MAX_CHUNK_SIZE,
-        embedder: Optional[Embedder] = None,
+        embedder: Optional[SentenceEmbedder] = None,
     ) -> None:
         """Initialize the indexer."""
         if type(max_chunk_size) is not int:
@@ -125,7 +125,7 @@ class Indexer:
 
         return f"{path.as_posix()}\n{chunk.text}"
 
-    def _get_embedder(self) -> Embedder:
+    def _get_embedder(self) -> SentenceEmbedder:
         """The configured embedder (MiniLM on CPU by default)."""
         if self.embedder is None:
             self.embedder = SentenceEmbedder()
