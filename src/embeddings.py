@@ -1,7 +1,7 @@
 """Semantic (dense) retrieval: sentence embeddings + cosine similarity."""
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -87,82 +87,74 @@ class EmbeddingIndex:
 
     def search(
         self, query_vector: Matrix, k: int
-    ) -> List[Tuple[int, float]]:
-        """Return the top-k ``(chunk_id, cosine)`` pairs, best first."""
-        n = self.matrix.shape[0]
-        if k <= 0 or n == 0:
+    ) -> list[tuple[int, float]]:
+        """Return the top-k chunks ranked by cosine similarity."""
+        if k <= 0 or len(self.matrix) == 0:
             return []
+
         if query_vector.shape != (self.matrix.shape[1],):
             raise ValueError("Query and index dimensions do not match")
 
         scores = self.matrix @ query_vector
-        k = min(k, n)
-        top = np.argpartition(-scores, k - 1)[:k]
-        top = top[np.argsort(-scores[top])]
+        top = np.argsort(-scores)[:k]
+
         return [(int(i), float(scores[i])) for i in top]
 
     def save_embedding_index(self, directory: Path) -> None:
-        """Write the matrix and its metadata under ``directory``."""
+        """Save the embedding matrix and model name."""
         directory.mkdir(parents=True, exist_ok=True)
-        tmp = directory / (EMBEDDINGS_FILE + ".tmp")
-        with open(tmp, "wb") as fh:
-            np.save(fh, self.matrix)
-        tmp.replace(directory / EMBEDDINGS_FILE)
-        meta: Dict[str, Any] = {
-            "model": self.model_name,
-            "rows": int(self.matrix.shape[0]),
-            "dim": int(self.matrix.shape[1]) if self.matrix.ndim == 2
-            else 0,
-        }
-        with open(directory / EMBEDDINGS_META_FILE, "w",
-                  encoding="utf-8") as fh:
-            json.dump(meta, fh, indent=2)
 
-    @classmethod
-    def exists(cls, directory: Path) -> bool:
-        """True if a semantic index was built in ``directory``."""
+        tmp = directory / ("tmp_" + EMBEDDINGS_FILE)
+
+        try:
+            np.save(tmp, self.matrix)
+            tmp.replace(directory / EMBEDDINGS_FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+        with open(directory / EMBEDDINGS_META_FILE, "w",
+                encoding="utf-8") as file:
+            json.dump({"model": self.model_name}, file, indent=4)
+
+    @staticmethod
+    def exists(directory: Path) -> bool:
+        """Check whether both embedding files exist."""
         return ((directory / EMBEDDINGS_FILE).is_file()
                 and (directory / EMBEDDINGS_META_FILE).is_file())
 
     @classmethod
     def load_embedding_index(
-        cls, directory: Path, expected_rows: Optional[int] = None
+        cls, directory: Path, expected_rows: int | None = None
     ) -> "EmbeddingIndex":
-        """Load the matrix saved by :meth:`save_embedding_index`.
-
-        Raises:
-            FileNotFoundError: if no semantic index exists.
-            ValueError: if the files are corrupted or out of sync with
-                the chunks (``expected_rows`` mismatch).
-        """
+        """Load and validate the saved embedding index."""
         if not cls.exists(directory):
-            raise FileNotFoundError(
-                f"No semantic index in {directory}. "
-                f"Run `index --semantic` first."
-            )
+            raise FileNotFoundError("Semantic index does not exist")
+
         try:
             with open(directory / EMBEDDINGS_META_FILE,
-                      encoding="utf-8") as fh:
-                meta = json.load(fh)
+                    encoding="utf-8") as file:
+                meta = json.load(file)
+
             matrix = np.load(directory / EMBEDDINGS_FILE)
-        except (OSError, ValueError, EOFError, TypeError,
-                AttributeError) as exc:
-            raise ValueError(
-                f"Corrupted semantic index in {directory}: "
-                f"re-run `index --semantic`."
-            ) from exc
+
+        except (OSError, ValueError, EOFError) as exc:
+            raise ValueError("Corrupted semantic index") from exc
+
         if not isinstance(meta, dict):
-            raise ValueError(
-                f"Corrupted semantic index in {directory}: "
-                f"re-run `index --semantic`."
-            )
+            raise ValueError("Invalid embedding metadata")
+
+        model_name = meta.get("model")
+
+        if not isinstance(model_name, str) or not model_name:
+            raise ValueError("Invalid embedding model name")
+
         if not isinstance(matrix, np.ndarray) or matrix.ndim != 2:
-            raise ValueError("Corrupted semantic index: bad matrix shape.")
+            raise ValueError("Invalid embedding matrix")
+
         if expected_rows is not None and matrix.shape[0] != expected_rows:
-            raise ValueError(
-                f"The semantic index has {matrix.shape[0]} rows but the "
-                f"index has {expected_rows} chunks: re-run "
-                f"`index --semantic` (or `update`)."
-            )
-        return cls(np.asarray(matrix, dtype=np.float32),
-                   str(meta.get("model", EMBEDDING_MODEL)))
+            raise ValueError("Embedding rows do not match indexed chunks")
+
+        if matrix.dtype != np.float32:
+            raise ValueError("Invalid embedding data type")
+
+        return cls(matrix, model_name)
