@@ -25,7 +25,7 @@ from .config import (
     HYBRID_SEMANTIC_WEIGHT, MAX_REQUEST_BYTES, RETRIEVAL_MODES,
 )
 from .corpus import TextReader
-from .embeddings import Embedder, EmbeddingError, EmbeddingIndex
+from .embeddings import SentenceEmbedder, EmbeddingIndex
 from .generator import AnswerGenerator, GenerationError
 from .models import AnswerResponse, SearchResponse
 from .retriever import Retriever
@@ -52,7 +52,7 @@ class RagService:
         default_mode: str = DEFAULT_MODE,
         use_cache: bool = True,
         generator: Optional[AnswerGenerator] = None,
-        embedder: Optional[Embedder] = None,
+        embedder: Optional[SentenceEmbedder] = None,
         semantic_weight: float = HYBRID_SEMANTIC_WEIGHT,
     ) -> None:
         """Prepare the service; indexes and the model load lazily.
@@ -87,7 +87,7 @@ class RagService:
                     retriever.load_search_index()
                 except FileNotFoundError as exc:
                     raise ApiError(503, str(exc)) from exc
-                except (ValueError, EmbeddingError) as exc:
+                except (ValueError, RuntimeError) as exc:
                     raise ApiError(500, str(exc)) from exc
                 self._retrievers[mode] = retriever
             return retriever
@@ -112,7 +112,7 @@ class RagService:
         try:
             sources, cached = self._retriever(
                 p["mode"]).search_with_info(p["query"], p["k"])
-        except EmbeddingError as exc:
+        except RuntimeError as exc:
             raise ApiError(503, str(exc)) from exc
         if not cached:
             with self._lock:
