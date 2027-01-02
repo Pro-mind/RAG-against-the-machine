@@ -12,20 +12,6 @@ from .config import EMBEDDING_MODEL, EMBEDDINGS_FILE, EMBEDDINGS_META_FILE
 Matrix = NDArray[np.float32]
 
 
-class EmbeddingError(RuntimeError):
-    """The embedding model could not be loaded or used."""
-
-
-class Embedder(Protocol):
-    """Anything that turns texts into L2-normalised float32 vectors."""
-
-    name: str
-
-    def encode(self, texts: Sequence[str]) -> Matrix:
-        """Return an array of shape ``(len(texts), dim)``."""
-        ...
-
-
 class SentenceEmbedder:
     """Lightweight CPU embedder (default: all-MiniLM-L6-v2).
 
@@ -42,45 +28,53 @@ class SentenceEmbedder:
         self._model: Any = None
 
     def _load_embedding_model(self) -> Any:
-        """Import sentence-transformers and load the model on CPU."""
+        """Load the embedding model only when needed."""
         if self._model is None:
             try:
+
                 from sentence_transformers import SentenceTransformer
                 self._model = SentenceTransformer(self.name, device="cpu")
+
             except Exception as exc:
-                raise EmbeddingError(
-                    f"cannot load embedding model {self.name!r}: {exc}"
+                raise RuntimeError(
+                    f"Cannot load embedding model: {exc}"
                 ) from exc
+
         return self._model
 
     def encode(self, texts: Sequence[str]) -> Matrix:
-        """Embed ``texts`` (normalised, so dot product = cosine)."""
+        """Generate normalized float32 embedding vectors."""
         if not texts:
             return np.zeros((0, 0), dtype=np.float32)
+
         model = self._load_embedding_model()
+
         try:
             vectors = model.encode(
-                list(texts), batch_size=self.batch_size,
-                normalize_embeddings=True, show_progress_bar=False,
+                list(texts),
+                batch_size=self.batch_size,
+                normalize_embeddings=True,
+                show_progress_bar=False,
                 convert_to_numpy=True,
             )
         except Exception as exc:
-            raise EmbeddingError(f"embedding failed: {exc}") from exc
+            raise RuntimeError(f"Embedding failed: {exc}") from exc
+
         return np.asarray(vectors, dtype=np.float32)
 
 
-def encode_batches(
-    embedder: Embedder, texts: Sequence[str], slab: int = 512,
-    desc: str = "Embedding",
-) -> Matrix:
-    """Embed many texts with a progress bar, ``slab`` texts at a time."""
-    parts: List[Matrix] = []
-    for start in tqdm(range(0, len(texts), slab), desc=desc,
-                      unit="slab"):
+def encode_batches(embedder: SentenceEmbedder,texts: Sequence[str]) -> Matrix:
+    """Generate embeddings in groups with a progress bar."""
+    parts: list[Matrix] = []
+    slab = 512
+    n = len(texts)
+    for start in tqdm(range(0, n, slab), desc="Embedding", unit="slab"):
         parts.append(embedder.encode(texts[start:start + slab]))
+
     if not parts:
         return np.zeros((0, 0), dtype=np.float32)
-    return np.vstack(parts).astype(np.float32)
+
+    return np.vstack(parts)
 
 
 class EmbeddingIndex:
@@ -95,16 +89,12 @@ class EmbeddingIndex:
         self, query_vector: Matrix, k: int
     ) -> List[Tuple[int, float]]:
         """Return the top-k ``(chunk_id, cosine)`` pairs, best first."""
-        n = int(self.matrix.shape[0])
+        n = self.matrix.shape[0]
         if k <= 0 or n == 0:
             return []
         if query_vector.shape != (self.matrix.shape[1],):
-            raise ValueError(
-                f"Query vector has shape {query_vector.shape} but the "
-                f"semantic index has dimension {self.matrix.shape[1]}: "
-                f"was it built with another model? Re-run "
-                f"`index --semantic`."
-            )
+            raise ValueError("Query and index dimensions do not match")
+
         scores = self.matrix @ query_vector
         k = min(k, n)
         top = np.argpartition(-scores, k - 1)[:k]
